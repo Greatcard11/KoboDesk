@@ -2,6 +2,7 @@ import { getStore } from "@netlify/blobs";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
+import webpush from "web-push";
 
 export const DAY = 864e5;
 export const PLANS = { weekly: { kobo: 35000, days: 7 }, monthly: { kobo: 150000, days: 30 } };
@@ -137,3 +138,22 @@ export async function sendWhatsApp(to, shop) {
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new HttpError(502, (d.error && d.error.message) || "WhatsApp send failed"); }
       }
   
+
+// ---- Web Push (needs VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and optionally VAPID_SUBJECT in Netlify env vars)
+export const pushReady = () => !!(env("VAPID_PUBLIC_KEY") && env("VAPID_PRIVATE_KEY"));
+export async function sendPush(ownerPhone, payload) {
+  if (!pushReady()) return false;
+  webpush.setVapidDetails(env("VAPID_SUBJECT") || "mailto:support@kobodesk.ng", env("VAPID_PUBLIC_KEY"), env("VAPID_PRIVATE_KEY"));
+  const ps = store("push"), subs = (await ps.get(ownerPhone, { type: "json" })) || [];
+  if (!subs.length) return false;
+  const keep = []; let ok = false;
+  for (const s of subs) {
+    try { await webpush.sendNotification(s, JSON.stringify(payload), { TTL: 6 * 3600 }); keep.push(s); ok = true; }
+    catch (e) {
+      if (e.statusCode === 404 || e.statusCode === 410) continue; // subscription expired
+      keep.push(s); console.error("push failed", e.statusCode || e.message);
+    }
+  }
+  if (keep.length !== subs.length) await ps.setJSON(ownerPhone, keep);
+  return ok;
+}

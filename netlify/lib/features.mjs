@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
-import { DAY, PLANS, HttpError, env, store, json, str, num, phoneOf, activeUntil, addDays, pub, track, markActive, rateLimit, ipOf, staffCheck, sendSms, sendWhatsApp } from "./core.mjs";
+import { DAY, PLANS, HttpError, env, store, json, str, num, phoneOf, activeUntil, addDays, pub, track, markActive, rateLimit, ipOf, staffCheck, sendSms, sendWhatsApp, sendPush, pushReady } from "./core.mjs";
 
 const U = () => store("users");
 const userToken = (u) => jwt.sign({ sub: u.phone }, env("JWT_SECRET"), { expiresIn: "30d" });
@@ -102,7 +102,29 @@ export async function settings(c, b) {
 }
 export async function reminderTest(c) {
   ownerOnly(c);
-  await sendWhatsApp(c.owner.phone, c.owner.shop);
+  let ok = false, err = null;
+  try { await sendWhatsApp(c.owner.phone, c.owner.shop); ok = true; } catch (e) { err = e; }
+  if (await sendPush(c.owner.phone, { title: c.owner.shop + ": test reminder", body: "Push notifications are working.", url: "/?action=close", tag: "kd-test" })) ok = true;
+  if (!ok) throw err || new HttpError(400, "No reminder channel is set up yet.");
+  return json({ ok: true });
+}
+
+// ---- Web Push subscriptions
+export async function pushKey() { return json({ key: env("VAPID_PUBLIC_KEY") }); }
+export async function pushSubscribe(c, b) {
+  ownerOnly(c);
+  const s = b.subscription;
+  if (!pushReady()) throw new HttpError(503, "Push notifications are not set up on the server yet.");
+  if (!s || typeof s.endpoint !== "string" || !s.endpoint.startsWith("https://") || !s.keys || !s.keys.p256dh || !s.keys.auth) throw new HttpError(400, "Invalid subscription");
+  const ps = store("push"), list = ((await ps.get(c.owner.phone, { type: "json" })) || []).filter((x) => x.endpoint !== s.endpoint);
+  list.push({ endpoint: s.endpoint.slice(0, 600), keys: { p256dh: str(s.keys.p256dh, 200), auth: str(s.keys.auth, 100) } });
+  await ps.setJSON(c.owner.phone, list.slice(-5));
+  return json({ ok: true });
+}
+export async function pushUnsubscribe(c, b) {
+  ownerOnly(c);
+  const ps = store("push"), list = ((await ps.get(c.owner.phone, { type: "json" })) || []).filter((x) => x.endpoint !== b.endpoint);
+  await ps.setJSON(c.owner.phone, list);
   return json({ ok: true });
 }
 
